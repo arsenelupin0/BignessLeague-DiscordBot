@@ -37,6 +37,7 @@ from bigness_league_bot.infrastructure.discord.channel_access_management import 
     get_protected_roles,
     user_audit_label,
 )
+from bigness_league_bot.infrastructure.discord.channel_archive_order import move_to_ordered_archive
 from bigness_league_bot.infrastructure.i18n.keys import I18N
 
 LOGGER = logging.getLogger(__name__)
@@ -512,23 +513,19 @@ async def archive_text_channel(
         destination.separator.id,
         placement,
     )
-    move_kwargs: dict[str, object] = {
-        "category": destination.category,
-        "reason": (
+    await move_to_ordered_archive(
+        channel,
+        category=destination.category,
+        separator=destination.separator,
+        place_before_separator=destination.place_before_separator,
+        reason=(
             f"{user_audit_label(actor)} confirmo /cerrar_canal "
             f"accion={ChannelCloseMode.ARCHIVE_CHANNEL.value} "
             f"destino_categoria={destination.category.id} "
             f"separador={destination.separator.id} "
             f"ubicacion={placement}"
         ),
-        "sync_permissions": False,
-    }
-    if destination.place_before_separator:
-        move_kwargs["before"] = destination.separator
-    else:
-        move_kwargs["after"] = destination.separator
-
-    await channel.move(**move_kwargs)
+    )
 
     summary_key = (
         I18N.actions.channel_management.archive_above_separator_summary
