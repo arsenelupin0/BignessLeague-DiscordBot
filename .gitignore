@@ -12,3 +12,6 @@ build/
 aa_resources/google/service-account.json
 .codex/
 out/
+/.runtime/
+/.venv/
+/backup/

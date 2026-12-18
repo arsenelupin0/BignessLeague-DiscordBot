@@ -1,0 +1,37 @@
+services:
+  bot:
+    image: bigness-league-discord-bot:8a348fde-runtime
+    build:
+      context: .
+    pull_policy: build
+    user: "1005:1005"
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    environment:
+      BOT_ENV: production
+    volumes:
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/.env"
+        target: /app/.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/.env.production"
+        target: /app/.env.production
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_resources"
+        target: /app/aa_resources
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_var"
+        target: /app/aa_var
+        bind:
+          create_host_path: false

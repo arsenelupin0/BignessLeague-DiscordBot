@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!verificar.py
+!site-packages/
+!site-packages/**
+!src/
+!src/**
+**/__pycache__/
+**/*.py[cod]

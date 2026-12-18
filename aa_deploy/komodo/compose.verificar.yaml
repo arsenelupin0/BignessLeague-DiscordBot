@@ -1,0 +1,11 @@
+services:
+  bot:
+    command: [ "python", "/app/verificar.py" ]
+    restart: "no"
+    volumes:
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/src"
+        target: /native-src
+        read_only: true
+        bind:
+          create_host_path: false

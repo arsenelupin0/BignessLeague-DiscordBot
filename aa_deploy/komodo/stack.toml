@@ -1,0 +1,16 @@
+[[stack]]
+name = "bigness-league-bot"
+description = "Bot de Discord de Bigness League en pkserver."
+
+[stack.config]
+server = "pkserver"
+project_name = "bigness-league-bot"
+files_on_host = false
+git_provider = "github.com"
+repo = "arsenelupin0/BignessLeague-DiscordBot"
+branch = "master"
+run_directory = "."
+file_paths = ["aa_deploy/komodo/compose.git.yaml"]
+run_build = true
+auto_update = false
+poll_for_updates = false

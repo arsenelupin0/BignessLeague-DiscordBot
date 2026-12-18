@@ -1,0 +1,11 @@
+**
+!pyproject.toml
+!uv.lock
+!.env.production
+!src/
+!src/**
+!aa_resources/
+!aa_resources/**
+aa_resources/google/
+**/__pycache__/
+**/*.py[cod]

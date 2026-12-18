@@ -20,7 +20,7 @@ source_modules =
 forbidden_modules =
     bigness_league_bot.presentation
     bigness_league_bot.infrastructure
-ignore_imports =
+ignored_imports =
     bigness_league_bot.application.services.ticket_ai -> bigness_league_bot.infrastructure.ticket_ai.knowledge_base
     bigness_league_bot.application.services.ticket_ai -> bigness_league_bot.infrastructure.ticket_ai.ollama
     bigness_league_bot.application.services.ticket_ai -> bigness_league_bot.infrastructure.ticket_ai.openai_compatible
