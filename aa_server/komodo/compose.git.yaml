@@ -3,7 +3,9 @@ services:
     image: bigness-league-discord-bot:git
     build:
       context: ../..
-      dockerfile: aa_deploy/komodo/Dockerfile.git
+      dockerfile: aa_server/komodo/Dockerfile.git
+      args:
+        BOT_ENV: production
     pull_policy: build
     user: "1005:1005"
     init: true
@@ -15,19 +17,19 @@ services:
       TZ: Europe/Madrid
     volumes:
       - type: bind
-        source: "/home/bl-user/Bigness League/Discord Bot/.env"
-        target: /app/.env
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_server/deploy/production.env"
+        target: /app/aa_server/deploy/production.env
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: "/home/bl-user/Bigness League/Discord Bot/aa_resources/google/service-account.json"
-        target: /app/aa_resources/google/service-account.json
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_server/deploy/credentials/service-account.json"
+        target: /app/aa_server/deploy/credentials/service-account.json
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: "/home/bl-user/Bigness League/Discord Bot/aa_var"
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_var/production"
         target: /app/aa_var
         bind:
           create_host_path: false

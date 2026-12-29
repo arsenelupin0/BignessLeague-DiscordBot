@@ -1,0 +1,114 @@
+spec:
+  inputs:
+    verification_runner:
+      description: "Preferir WIN01 con respaldo en pkserver o exigir un runner concreto"
+      type: string
+      options: [ auto, host-win01, host-pkserver ]
+      default: auto
+---
+workflow:
+  rules:
+    - if: '$CI_PROJECT_ID == "3" && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == "master" || $CI_COMMIT_BRANCH == "develop") && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web")'
+
+# La creación de la hija termina sin esperar a que WIN01 recoja el trabajo.
+offer_win01:
+  stage: .pre
+  rules: &automatic
+    - if: '"$[[ inputs.verification_runner ]]" == "auto"'
+  variables:
+    BLBOT_PARENT_IID: "$CI_PIPELINE_IID"
+  trigger:
+    include:
+      - local: .gitlab/verify-win01.yml
+
+select_runner:
+  stage: build
+  rules: *automatic
+  tags: &linux [ host-pkserver, docker, linux, amd64 ]
+  image: &python python:3.14.11-slim-trixie@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+  timeout: 2 minutes
+  environment:
+    name: ci/runner-selection
+    action: prepare
+  script:
+    - python -I .gitlab/win01.py select
+  artifacts:
+    paths: [ .win01-decision.json ]
+    expire_in: 1 day
+
+.verify-host-win01:
+  tags: [ pw-global, amd64, host-win01 ]
+  script:
+    - python -I .gitlab/verify.py windows
+
+.verify-host-pkserver:
+  tags: *linux
+  image: *python
+  script: &linux_checks
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends nodejs util-linux
+    - |
+      # Las pruebas usan una copia efímera sin .git, variables de acceso del runner ni permisos de root.
+      workspace="$(mktemp -d)"
+      cp -R .gitlab .gitlab-ci.yml .importlinter pyproject.toml uv.lock README.md \
+        src tests aa_resources aa_scripts "$workspace/"
+      mkdir -p "$workspace/aa_server/deploy"
+      cp -R aa_server/komodo aa_server/scripts aa_server/legacy "$workspace/aa_server/"
+      cp aa_server/deploy/*.env.example aa_server/deploy/example.env "$workspace/aa_server/deploy/"
+      chown -R nobody:nogroup "$workspace"
+      cd "$workspace"
+      setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs \
+        env -i HOME="$workspace" PATH="$PATH" CI_RUNNER_ID="$CI_RUNNER_ID" \
+        python -I .gitlab/verify.py linux
+
+.verify-auto:
+  extends: .verify-host-pkserver
+  # GitLab espera a que la hija libere el recurso sin ocupar el runner de Linux.
+  resource_group: "blbot-verify-$CI_PIPELINE_IID"
+  script:
+    - |
+      runner="$(python -I .gitlab/win01.py verify)"
+      case "$runner" in
+        windows) echo "Verificación completada por WIN01."; exit 0 ;;
+        linux) echo "Oferta de WIN01 retirada, verificando en pkserver." ;;
+        *) echo "Decisión de runner inválida." >&2; exit 1 ;;
+      esac
+    - *linux_checks
+
+verify_blbot:
+  extends: '.verify-$[[ inputs.verification_runner ]]'
+  stage: test
+  timeout: 15 minutes
+
+request_production_deploy:
+  stage: deploy
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "master" && $CI_COMMIT_REF_PROTECTED == "true"'
+  resource_group: blbot-production
+  tags: *linux
+  image: *python
+  timeout: 5 minutes
+  environment:
+    name: production
+    action: prepare
+  dependencies: [ ]
+  variables:
+    GIT_STRATEGY: none
+  before_script:
+    - test "$CI_RUNNER_ID" = 1
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends openssh-client
+  script:
+    - |
+      : "${BLBOT_PRODUCTION_SSH_TARGET:?Falta el destino SSH de producción}"
+      : "${BLBOT_PRODUCTION_SSH_KNOWN_HOSTS:?Falta el archivo de claves de host verificadas}"
+      : "${BLBOT_PRODUCTION_SSH_KEY_B64:?Falta la clave SSH para avisar a Komodo}"
+      umask 077
+      ssh_key="$(mktemp)"
+      trap 'rm -f -- "$ssh_key"' EXIT
+      printf '%s' "$BLBOT_PRODUCTION_SSH_KEY_B64" | base64 --decode > "$ssh_key"
+      ssh -F /dev/null -p 2222 -T -i "$ssh_key" \
+        -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=8 \
+        -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+        -o UserKnownHostsFile="$BLBOT_PRODUCTION_SSH_KNOWN_HOSTS" \
+        -- "$BLBOT_PRODUCTION_SSH_TARGET" "deploy ${CI_PIPELINE_ID} ${CI_COMMIT_SHA}"

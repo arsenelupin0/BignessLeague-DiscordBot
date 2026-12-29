@@ -1,120 +1,82 @@
 # Bigness League Bot
 
-Base inicial de un bot de Discord usando `discord.py`, con soporte para slash commands.
+Bot de Discord de Bigness League para gestionar equipos, fichajes, jornadas, replays, clasificación y tickets.
+
+## Despliegues con GitLab y Komodo
+
+[GitLab](https://gitlab.peakswinds.com/bigness-league/global-bot-develop/discord/blbot) valida los cambios
+de las ramas protegidas `master` y `develop`. Komodo gestiona los dos bots en `pkserver`.
+
+| Rama                  | Qué ocurre al hacer push                                     | Cómo se publica                                                                                                              |
+|-----------------------|--------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| `master` · Producción | La CI verifica el cambio y avisa a Komodo.                   | `blbot-publicar-master` despliega automáticamente el commit si la pipeline termina bien y sigue siendo el último de la rama. |
+| `develop` · Pruebas   | La CI ejecuta las pruebas sin arrancar ni actualizar el bot. | Cuando el último commit pase la CI, pulsa **Run** en la Action `blbot-publicar-develop`.                                     |
+
+**Usa el bot de pruebas en un solo sitio a la vez.** Antes de arrancarlo en IntelliJ IDEA, pulsa **Stop**
+en el Stack `bigness-league-bot-dev` de Komodo y comprueba que se ha detenido. Para probar en el servidor,
+detén primero la ejecución del IDE y lanza la Action de desarrollo.
+
+Komodo obtiene el commit validado sin necesidad de hacer `git pull` en el servidor. Tras publicar,
+comprueba en **Services → bot** que el contenedor está `healthy` y que su imagen corresponde a ese commit.
+La [guía de despliegue](aa_server/komodo/README.md) detalla el primer push, los runners y la recuperación.
 
 ## Requisitos
 
-- Python 3.11 o superior
+- Python 3.14
 - Un bot creado en el [Discord Developer Portal](https://discord.com/developers/applications)
 
-## Instalación
+## Instalación local
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\activate
-pip install -e .
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
 ```
 
 ## Configuración
 
-1. Crea tu archivo privado `.env` en la raíz del proyecto con los valores que quieras sobrescribir.
-2. Define `DISCORD_TOKEN` con el token del bot en `.env`, que está ignorado por Git.
-3. Define `DISCORD_GUILD_ID` con el ID de tu servidor de pruebas.
-4. Opcionalmente, ajusta `BOT_PREFIX` si quieres usar otro prefijo para comandos de texto.
-5. Ajusta `BOT_ENV` y `BOT_SYNC_SCOPE` según el entorno.
-6. Ajusta `BOT_DEFAULT_LOCALE` y `BOT_LOCALES_DIR` si quieres cambiar el idioma base o la carpeta de catálogos.
-7. Ajusta las variables `BOT_LOG_*` si quieres más o menos verbosidad.
-8. Ajusta `BOT_TIMEZONE` si quieres interpretar las fechas y horas de los partidos en otra zona horaria.
-   Puedes usar `local`, un offset como `+02:00`, o una zona IANA valida si tu entorno dispone de datos de zona horaria.
-9. Si quieres cambiar los botones del mensaje inicial de los partidos, ajusta `BOT_MATCH_CHANNEL_TICKET_URL` y
-   `BOT_MATCH_CHANNEL_RULES_URL`.
-10. `BOT_MATCH_SCHEDULE_STATE_FILE` permite cambiar donde se guarda el estado de los horarios fijados. Por defecto usa
-    `aa_var/match_schedules/scheduled_matches.json`.
-11. Si quieres usar la integración nativa de tickets, configura `BOT_TICKET_FORUM_CHANNEL_ID` con el ID del foro donde
-    el bot debe crear los posts internos de ticket. `BOT_TICKET_STATE_FILE` es opcional y define donde se guarda el
-    estado persistente de tickets activos.
-12. Si quieres activar la IA local para tickets, ajusta `BOT_TICKET_AI_*`. El bot soporta dos backends:
-    `openai_compatible` para LM Studio y también para Ollama en modo OpenAI-compatible, y `ollama_native` para la API
-    nativa de Ollama.
-13. Si quieres usar `/ver_mi_equipo`, configura `BOT_GOOGLE_SERVICE_ACCOUNT_FILE`
-    y `BOT_GOOGLE_SHEETS_SPREADSHEET_ID`. `BOT_GOOGLE_SHEETS_TEAM_SHEET_NAME` es opcional.
-14. Si quieres usar `/subir_replays`, configura `BOT_BALLCHASING_API_TOKEN`. Opcionalmente, ajusta
-    `BOT_GOOGLE_SHEETS_MATCH_REPLAYS_SHEET_NAME`, `BOT_GOOGLE_SHEETS_MATCH_STANDINGS_SHEET_NAME`,
-    `BOT_BALLCHASING_UPLOAD_VISIBILITY`, `BOT_BALLCHASING_GROUP_ID`, `BOT_BALLCHASING_AUTO_GROUPS_ENABLED`,
-    `BOT_BALLCHASING_REQUEST_TIMEOUT_SECONDS`,
-    `BOT_BALLCHASING_POLL_INTERVAL_SECONDS` y `BOT_BALLCHASING_MAX_POLL_ATTEMPTS`.
-15. Si quieres sincronizar roles automáticamente desde `/hacer_fichaje` o `/asignar_rol_equipo_automatico`,
-    ajusta `BOT_PARTICIPANT_ROLE_ID` y `BOT_PLAYER_ROLE_ID` con los roles base que deben recibir todos los jugadores.
-16. Si quieres autoasignar esos roles de jugador al entrar al servidor cuando el miembro coincida con Google Sheets,
-    deja `BOT_AUTO_ASSIGN_PLAYER_ROLES_ON_JOIN=true`.
-17. Si quieres publicar automáticamente el aviso de salida de un club cuando un miembro pierda un rol de equipo,
-    ajusta `BOT_TEAM_ROLE_REMOVAL_ANNOUNCEMENT_CHANNEL_ID`.
-18. Si quieres que las bajas retiren también roles de staff técnico, ajusta `BOT_STAFF_CEO_ROLE_ID`,
-    `BOT_STAFF_ANALYST_ROLE_ID`, `BOT_STAFF_COACH_ROLE_ID`, `BOT_STAFF_MANAGER_ROLE_ID`,
-    `BOT_STAFF_SECOND_MANAGER_ROLE_ID` y `BOT_STAFF_CAPTAIN_ROLE_ID`.
-19. Si quieres forzar una fuente concreta para la imagen de `/ver_mi_equipo`, ajusta `BOT_TEAM_PROFILE_FONT_PATH`.
-    Lo recomendado es colocar la fuente dentro de `aa_resources/fonts/`.
+En IntelliJ IDEA, deja `BOT_ENV` sin definir o usa `development`. En cada arranque el bot lee
+[`development.env.example`](aa_server/deploy/development.env.example) y aplica en memoria solo los valores
+presentes en `development.env`. En producción, Komodo selecciona `production` y el bot combina
+[`production.env.example`](aa_server/deploy/production.env.example) con `production.env` de pkserver.
+Guarda únicamente las credenciales y las excepciones en los [perfiles privados](aa_server/README.md).
 
-La prioridad de configuración depende del entorno:
+Para preparar **un entorno local nuevo** ejecuta desde la raíz del proyecto el comando siguiente.
+Si ya existe `development.env`, edítalo directamente.
 
-- En `development`: `.env` privado, variables del proceso y `.env.development` como valores base. Esto evita que
-  un token heredado por el IDE sustituya las credenciales locales del bot de pruebas.
-- En `production`: variables del proceso, `.env` privado y `.env.production` como valores base.
-
-El entorno se elige desde `BOT_ENV` del proceso o de `.env`; si no está definido, se usa `development`.
-Para seleccionar `.env.production` sin modificar tu configuración local, establece `BOT_ENV=production` antes de
-iniciar el proceso. Los archivos versionados `.env.production` y `.env.development` son las plantillas completas:
-incluyen hojas, canales, roles, tiempos y las claves de credenciales con valores vacíos. Los valores reales de
-`DISCORD_TOKEN`, `BOT_BALLCHASING_API_TOKEN` y `BOT_TICKET_AI_API_KEY` se configuran en el `.env` privado de cada
-instalación o en las variables de su proceso.
-El bot carga el perfil seleccionado y después aplica las sobrescrituras de `.env`. Basta con guardar en `.env`
-los tokens y los ajustes que quieras personalizar; los canales, hojas y tiempos pueden mantenerse en cada perfil.
-Cada clave de `.env` sustituye el valor de esa misma clave del perfil, incluso si el valor local está vacío.
-En producción se respetan los valores que ya estaban definidos en el proceso. Las claves ausentes de `.env`
-conservan el valor del proceso o del perfil según la prioridad anterior. La sustitución ocurre en memoria y no
-reescribe los archivos versionados.
-No hace falta otro archivo privado ni copiar todo el perfil. Por ejemplo, un `.env` mínimo puede contener:
-
-```dotenv
-DISCORD_TOKEN=tu_token_del_bot
-# Opcional, si utilizas Ballchasing:
-BOT_BALLCHASING_API_TOKEN=tu_token_de_ballchasing
+```powershell
+python -I aa_server/scripts/prepare_profile.py development
 ```
 
-El servicio de `aa_deploy/` selecciona producción con `BOT_ENV=production` y deja que Python cargue ambos archivos,
-con la misma prioridad que en desarrollo. No exporta los perfiles mediante `EnvironmentFile`, para que sus valores
-no se conviertan en variables del proceso que impidan las sobrescrituras locales.
+1. En `aa_server/deploy/development.env` introduce el token de Discord de pruebas. Revisa el ID de servidor,
+   los roles y los canales. El ID de aplicación se valida antes de sincronizar comandos si está configurado.
+2. Guarda la cuenta compartida de Google en `aa_server/deploy/credentials/service-account.json`. Usa el mismo
+   libro y las pestañas de prueba para equipos, replays y clasificación. El registro `Sanciones` es compartido.
+3. Mantén el token de Discord de producción exclusivamente en pkserver. Git ignora ambos perfiles privados
+   y la cuenta de Google. Las dos plantillas se versionan con las claves secretas vacías.
+4. Consulta [example.env](aa_server/deploy/example.env) para ver el significado de cada opción, sus unidades
+   y las rutas de almacenamiento. Para cambiar un ajuste local, añade solo esa clave al archivo privado
+   y reinicia el bot. Elimina la línea para volver a usar el valor versionado.
 
-Si defines `DISCORD_GUILD_ID`, los slash commands se sincronizan en ese servidor y aparecen casi al instante. Si lo
-dejas vacío, se sincronizan globalmente y Discord puede tardar en propagarlos.
+Ambas plantillas usan `BOT_SYNC_SCOPE=guild` y requieren `DISCORD_GUILD_ID`. Con `global`, Discord puede tardar
+en propagar los comandos. `!sync` respeta el ámbito seleccionado. Activa **Message Content Intent** para usar
+comandos de texto y **Server Members Intent** para la asignación automática de roles al entrar en el servidor.
 
-Para usar el comando de texto `!sync`, activa también `Message Content Intent` en el Developer Portal, dentro de la
-sección `Bot`.
+## Ejecución local
 
-Para usar la asignación automática de roles por nombre de miembro, activa también `Server Members Intent` en el
-Developer Portal.
-
-La sincronización ahora sigue una política fija por proceso:
-
-- `BOT_ENV=development` suele ir con `BOT_SYNC_SCOPE=guild`
-- `BOT_ENV=production` suele ir con `BOT_SYNC_SCOPE=global`
-
-El comando `!sync` solo permite el scope configurado en ese arranque. Si quieres cambiar entre `guild` y `global`,
-cambia el `.env` y reinicia el bot. Asi evitas mezclar scopes por accidente.
-
-## Ejecución
+Con el entorno virtual activo, ejecuta el bot desde la raíz del proyecto.
 
 ```powershell
 bigness-bot
 ```
 
-Alternativamente:
+También puedes ejecutar el módulo de Python directamente.
 
 ```powershell
 python -m bigness_league_bot.main
 ```
 
-## Slash command incluido
+## Comandos de barra
 
 - `/cerrar_canal accion:<opcion>`: aplica acciones de cierre sobre el canal actual.
 - `/anadir_al_canal`: abre un selector filtrado para añadir roles al canal actual.
@@ -125,9 +87,9 @@ python -m bigness_league_bot.main
 - `/sancion anular`: anula una sanción por su ID, conserva el historial y recalcula los puntos.
 - `/sancion listar`: muestra las sanciones de la división configurada y sus identificadores.
 -
-`/canal_de_jornada jornada:<numero> partido:<numero> minutos_cortesia:<numero> fecha:<texto> hora:<texto> bo_x:<numero> categoria:<division> equipo_1:<rol> equipo_2:<rol>`:
-crea un canal de partido con permisos para ambos equipos.
 
+`/canal_de_jornada jornada:<numero> partido:<numero> minutos_cortesia:<numero> fecha:<texto> hora:<texto> bo_x:<numero> categoria:<division> equipo_1:<rol> equipo_2:<rol>`
+crea un canal de partido con permisos para ambos equipos.
 - `/ver_mi_equipo`: busca tu equipo en Google Sheets a partir de tu rol de Discord y muestra su ficha.
 - `/hacer_fichaje enlace_jugadores:<url> enlace_staff_tecnico:<url>`: importa jugadores, staff técnico o ambos desde
   mensajes de Discord hacia Google Sheets.
@@ -218,7 +180,8 @@ BOT_REPLAY_NAME_PARSER_TIMEOUT_SECONDS=10
 ```
 
 La ruta vacía utiliza `aa_var/tools/rrrocket/rrrocket` (`rrrocket.exe` en Windows). Se puede indicar otra ruta
-en el `.env` privado. El bot entrega los bytes originales por stdin, comprueba el CRC y lee `PlayerStats` de la
+en el perfil privado de este entorno. El bot entrega los bytes originales por stdin, comprueba el CRC y lee
+`PlayerStats` de la
 cabecera sin analizar los datos de red. Los cambios de protocolo de red de RL no obligan a procesar esa parte.
 Descarta bots y espectadores. Solo sustituye el nombre cuando la pareja plataforma/ID es única tanto en la cabecera
 como en Ballchasing. Conserva la identidad, los resultados y las estadísticas de Ballchasing, además del nombre que
@@ -280,7 +243,8 @@ Los roles `Staff`, `Administrador` y `Ceo` pueden gestionar descuentos desde el 
 - `tipo` es opcional y vale `AI` por defecto. Para `AI`, `jornada` (1–7) y `partido` (1–4) son obligatorios.
   El equipo debe pertenecer a la división y al partido indicado. Con `tipo:OTRA` se permite un descuento general
   sin partido; si se indican jornada y partido deben proporcionarse juntos.
-- La pestaña `Sanciones` conserva las fichas históricas de baneo. Debajo incluye el registro
+- Ambos perfiles definen `BOT_GOOGLE_SHEETS_SANCTIONS_SHEET_NAME=Sanciones`. Esta pestaña conserva las fichas históricas
+  de baneo. Debajo incluye el registro
   «Sanciones de clasificación», con encabezados en A40:P40 en la hoja actual. Los baneos antiguos no se convierten
   automáticamente en descuentos ni se aplican a otra temporada.
 - Cada registro incluye ID, hoja exacta de clasificación, temporada, división, equipo, puntos, motivo, tipo,
@@ -598,8 +562,8 @@ El panel de inscripciones aplica las etiquetas del mismo foro por ID:
 
 ## IA local para tickets
 
-La base inicial de IA local usa Ollama por HTTP y una base de conocimiento en JSON. No depende del sistema operativo:
-el bot solo necesita poder acceder a `BOT_TICKET_AI_BASE_URL` o, en modo legacy, a `BOT_TICKET_AI_OLLAMA_BASE_URL`.
+La IA de tickets utiliza un proveedor HTTP y una base de conocimiento en JSON.
+Configura en `BOT_TICKET_AI_BASE_URL` la dirección accesible desde el proceso del bot.
 
 El rol `CEO` puede usar `/activar_ia activada: Sí/No` desde cualquier canal del servidor para activar o desactivar
 las respuestas de IA en todos los tickets abiertos y nuevos, sin reiniciar el bot. Al activarla, responderá a los
@@ -796,7 +760,9 @@ Discord hacia esos casos de uso.
 
 ## Logs
 
-El bot escribe logs en consola y en `aa_var/logs/bigness_league.log`.
+El bot escribe en consola y, por defecto, en `aa_var/logs/bigness_league.log`. En pkserver puedes consultar
+la salida del servicio `bot` en Komodo. En el host, cada entorno conserva su propio archivo de registro
+en `aa_var/production/logs/` o `aa_var/development/logs/`.
 
 Se registran:
 

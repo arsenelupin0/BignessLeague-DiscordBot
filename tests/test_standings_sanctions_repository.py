@@ -4,6 +4,7 @@ import copy
 import re
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -41,9 +42,11 @@ class FakeSheets:
         self.fail_write = False
 
     def spreadsheets(self):
-        return self
+        values_api = SimpleNamespace(get=self.get, batchUpdate=self.batch_update)
+        return SimpleNamespace(get=self.get, values=lambda: values_api)
 
-    def execute_result(self, function):
+    @staticmethod
+    def execute_result(function):
         return SimpleNamespace(execute=lambda **kwargs: function())
 
     def get(self, **kwargs):
@@ -67,7 +70,7 @@ class FakeSheets:
 
         return self.execute_result(read)
 
-    def batchUpdate(self, **kwargs):
+    def batch_update(self, **kwargs):
         return self.execute_result(lambda: self.commit(kwargs["body"]["data"]))
 
     def commit(self, updates):
@@ -77,7 +80,10 @@ class FakeSheets:
         for update in updates:
             title, area = update["range"].split("!")
             title = title.strip("'").replace("''", "'")
-            column_letters, row = re.match(r"([A-Z]+)(\d+)", area).groups()
+            match = re.match(r"([A-Z]+)(\d+)", area)
+            if match is None:
+                raise AssertionError(f"Invalid starting cell in test update: {area}")
+            column_letters, row = match.groups()
             column = 0
             for letter in column_letters:
                 column = column * 26 + ord(letter) - 64
@@ -95,27 +101,56 @@ class FakeSheets:
 class SanctionsRepositoryTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeSheets()
-        self.service = SimpleNamespace(spreadsheets=lambda: SimpleNamespace(
-            get=self.fake.get, values=lambda: self.fake,
-        ))
         settings = Settings(token="unused", google_service_account_file=Path(__file__),
                             google_sheets_spreadsheet_id="test",
                             google_sheets_match_standings_sheet_name=WORKSHEET + "," + WORKSHEET.replace("GOLD",
                                                                                                          "SILVER"))
+        self.configure(settings)
+        self.rosters = (("GOLD DIVISION S4 TEST", "Equipo A"), ("GOLD DIVISION S4 TEST", "Equipo B"))
+        self.kwargs = dict(team_name="Equipo A", points=1, reason="Alineación indebida", kind="AI",
+                           matchday=1, match_number=1, actor="Staff (42)", rosters=self.rosters)
+
+    def configure(self, settings):
+        self.settings = settings
         self.repository = GoogleSheetsStandingsSanctionsRepository(settings)
         self.standings = GoogleSheetsMatchStandingsRepository(settings)
         for repository in (self.repository.standings, self.standings):
             repository.client = Mock()
-            repository.client.build_service.return_value = self.service
-        self.kwargs = dict(identifier="123", team_name="Equipo A", points=1, reason="Alineación indebida", kind="AI",
-                           matchday=1, match_number=1, actor="Staff (42)",
-                           rosters=(("GOLD DIVISION S4 TEST", "Equipo A"), ("GOLD DIVISION S4 TEST", "Equipo B")))
+            repository.client.build_service.return_value = self.fake
 
-    def add(self, **kwargs):
-        return self.repository.add_sync(MatchReplayDivision.GOLD, **{**self.kwargs, **kwargs})
+    def add(self, identifier: str = "123", **kwargs):
+        return self.repository.add_sync(MatchReplayDivision.GOLD, identifier=identifier, **{**self.kwargs, **kwargs})
 
-    def points(self, result):
+    @staticmethod
+    def points(result):
         return next(row.points for row in result.standings if row.team_name == "Equipo A")
+
+    def test_alternate_ledger_is_used_for_add_list_refresh_and_annul(self):
+        name = "Sanciones d'ensayo"
+        official = copy.deepcopy(self.fake.values["Sanciones"])
+        self.fake.values[name] = copy.deepcopy(official)
+        self.configure(replace(self.settings, google_sheets_sanctions_sheet_name=name))
+        self.add()
+        _, records = self.repository.list_sync(MatchReplayDivision.GOLD)
+        self.assertEqual([record.identifier for record in records], ["123"])
+        refreshed = self.standings.refresh_division_standings_report_sync(
+            MatchReplayDivision.GOLD, team_names=("Equipo A", "Equipo B"),
+        )
+        self.assertEqual(refreshed.rows[0].points, 5)
+        self.repository.annul_sync(MatchReplayDivision.GOLD, identifier="123", actor="Admin",
+                                   reason="Recurso", rosters=self.rosters)
+        self.assertFalse(parse_ledger(self.fake.values[name]).records[0].active)
+        self.assertEqual(self.fake.values["Sanciones"], official)
+        ledger_ranges = [update["range"] for batch in self.fake.writes for update in batch
+                         if update["range"].startswith("'Sanciones")]
+        self.assertEqual(ledger_ranges, ["'Sanciones d''ensayo'!A6:P6"] * 2)
+
+    def test_inaccessible_alternate_ledger_never_falls_back_to_official(self):
+        self.configure(replace(self.settings, google_sheets_sanctions_sheet_name="Registro de pruebas"))
+        self.fake.fail_read = "Registro de pruebas"
+        with self.assertRaises(CommandUserError):
+            self.add()
+        self.assertEqual(self.fake.writes, [])
 
     def test_add_refresh_and_annul_write_audit_standings_and_marker_together(self):
         original_legacy = copy.deepcopy(self.fake.values["Sanciones"][:2])
@@ -131,19 +166,23 @@ class SanctionsRepositoryTests(unittest.TestCase):
                                                                           team_names=("Equipo A", "Equipo B"))
         self.assertEqual(refreshed.rows[0].points, 5)
         annulled = self.repository.annul_sync(MatchReplayDivision.GOLD, identifier="123", actor="Admin (43)",
-                                              reason="Recurso", rosters=self.kwargs["rosters"])
+                                              reason="Recurso", rosters=self.rosters)
         self.assertEqual(self.points(annulled), 6)
         self.assertEqual(self.fake.values[WORKSHEET][19][1], "Equipo A")
         self.assertEqual(self.fake.values["Sanciones"][:2], original_legacy)
         record, = parse_ledger(self.fake.values["Sanciones"]).records
         self.assertEqual(record.annulled_by, "Admin (43)")
 
-    def test_replay_upload_overwrites_grid_but_reapplies_active_sanctions_and_ai(self):
-        self.add()
+    @staticmethod
+    def replay_report() -> MatchReplayReport:
         games = tuple(MatchReplayGame(i, str(i), "https://example.test/replay",
                                       MatchReplayTeam("blue", "Equipo A", 3, ()),
                                       MatchReplayTeam("orange", "Equipo B", 1, ())) for i in (1, 2, 3))
-        report = MatchReplayReport(MatchReplayDivision.GOLD, 1, 1, "Equipo A", "Equipo B", games, 3, 0, ())
+        return MatchReplayReport(MatchReplayDivision.GOLD, 1, 1, "Equipo A", "Equipo B", games, 3, 0, ())
+
+    def test_replay_upload_overwrites_grid_but_reapplies_active_sanctions_and_ai(self):
+        self.add()
+        report = self.replay_report()
         result = self.standings.sync_report_to_standings_sync(report, team_names=("Equipo A", "Equipo B"))
         self.assertEqual(result.rows[0].points, 5)
         self.assertEqual(self.fake.values[WORKSHEET][19][1], "Equipo A (AI)")
@@ -241,10 +280,7 @@ class SanctionsRepositoryTests(unittest.TestCase):
 
     def test_replay_results_and_classification_commit_in_one_request(self):
         self.add()
-        games = tuple(MatchReplayGame(i, str(i), "https://example.test/replay",
-                                      MatchReplayTeam("blue", "Equipo A", 3, ()),
-                                      MatchReplayTeam("orange", "Equipo B", 1, ())) for i in (1, 2, 3))
-        report = MatchReplayReport(MatchReplayDivision.GOLD, 1, 1, "Equipo A", "Equipo B", games, 3, 0, ())
+        report = self.replay_report()
         original = copy.deepcopy(self.fake.values)
         self.fake.fail_write = True
         with self.assertRaises(CommandUserError):

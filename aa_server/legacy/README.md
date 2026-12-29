@@ -1,6 +1,9 @@
-# Despliegue Debian
+# Archivo histórico de instalaciones anteriores
 
-Guia minima para ejecutar la instancia `release` del bot en Debian usando `systemd`.
+Esta guía describe la disposición anterior a `aa_server`. Las rutas de código y perfiles que siguen
+corresponden a esas revisiones. Para la instalación activa usa la [guía de Komodo](../komodo/README.md).
+La unidad de systemd y los archivos de `legacy/komodo` solo se conservan para consultar el despliegue anterior.
+Mantén el servicio nativo detenido cuando Komodo gestione el bot.
 
 ## Estructura asumida
 

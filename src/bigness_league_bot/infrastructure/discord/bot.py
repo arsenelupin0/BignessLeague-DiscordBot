@@ -21,6 +21,7 @@ from bigness_league_bot.infrastructure.discord.extensions import (
     INITIAL_EXTENSIONS,
     load_extensions,
 )
+from bigness_league_bot.infrastructure.discord.readiness import DiscordReadiness
 from bigness_league_bot.infrastructure.discord.sync import (
     get_dm_command_names,
     get_local_command_names,
@@ -47,6 +48,7 @@ class BignessLeagueBot(commands.Bot):
             intents=intents,
         )
         self.settings = settings
+        self.readiness = DiscordReadiness(settings.health_file)
         self.localizer: LocalizationService = LocalizationService.from_directory(
             directory=settings.locales_dir,
             default_locale=settings.default_locale,
@@ -59,6 +61,10 @@ class BignessLeagueBot(commands.Bot):
         return self.ticket_ai_control.service
 
     async def setup_hook(self) -> None:
+        expected = self.settings.expected_application_id
+        if expected is not None and self.application_id != expected:
+            raise RuntimeError("La aplicación autenticada en Discord no coincide con BLBOT_APPLICATION_ID.")
+
         await self.tree.set_translator(DiscordTranslator(self.localizer))
         await load_extensions(self, INITIAL_EXTENSIONS)
 
@@ -92,11 +98,23 @@ class BignessLeagueBot(commands.Bot):
                 ", ".join(dm_command_names) if dm_command_names else "(ninguno)",
             )
 
+    async def on_disconnect(self) -> None:
+        self.readiness.offline()
+
+    async def on_resumed(self) -> None:
+        if self.is_ready() and not self.is_closed() and self.ws is not None and self.ws.open:
+            self.readiness.ready()
+
+    async def close(self) -> None:
+        self.readiness.offline()
+        await super().close()
+
     async def on_ready(self) -> None:
         user = self.user
-        if user is None:
+        if user is None or self.is_closed() or self.ws is None or not self.ws.open:
             return
 
+        self.readiness.ready()
         LOGGER.info("Bot conectado como %s (%s).", user, user.id)
         LOGGER.info(
             "Prefijo=%s | Entorno=%s | Sync scope=%s | Guild de desarrollo=%s",

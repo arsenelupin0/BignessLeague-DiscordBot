@@ -131,7 +131,7 @@ class SanctionsLedgerTests(unittest.TestCase):
         self.assertFalse(ledger.initialized)
         self.assertEqual(ledger.records, ())
         self.assertEqual(ledger.header_row, 40)
-        self.assertEqual([u["range"] for u in ledger_updates(ledger, (sanction(),))],
+        self.assertEqual([u["range"] for u in ledger_updates(ledger, (sanction(),), sheet_name="Sanciones")],
                          ["'Sanciones'!A39", "'Sanciones'!A40:P40", "'Sanciones'!A41:P41"])
         self.assertEqual(legacy[0][0], "MX2")
 
@@ -141,7 +141,7 @@ class SanctionsLedgerTests(unittest.TestCase):
         ledger = parse_ledger(values)
         self.assertEqual(ledger.records, (record,))
         self.assertEqual(ledger.record_rows, (4,))
-        self.assertEqual(ledger_updates(ledger, ledger.records), [])
+        self.assertEqual(ledger_updates(ledger, ledger.records, sheet_name="Sanciones"), [])
 
     def test_broken_header_duplicate_identifiers_or_malformed_record_fail_closed(self):
         fields = list(astuple(sanction()))

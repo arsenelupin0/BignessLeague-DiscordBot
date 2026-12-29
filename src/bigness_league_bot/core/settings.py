@@ -16,12 +16,10 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from bigness_league_bot.core.environment import load_environment
+from bigness_league_bot.core.environment import Environment, load_environment
 from bigness_league_bot.core.timezones import resolve_timezone
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-load_environment(PROJECT_ROOT)
 DEFAULT_GOOGLE_SHEETS_TEAM_WORKSHEETS = (
     "GOLD DIVISIÓN S4",
     "SILVER DIVISIÓN S4",
@@ -29,114 +27,6 @@ DEFAULT_GOOGLE_SHEETS_TEAM_WORKSHEETS = (
 DEFAULT_GOOGLE_SHEETS_TEAM_WORKSHEETS_RAW = ",".join(
     DEFAULT_GOOGLE_SHEETS_TEAM_WORKSHEETS
 )
-
-
-def _read_bool(name: str, default: bool) -> bool:
-    raw_value = os.getenv(name)
-    if raw_value is None:
-        return default
-
-    normalized = raw_value.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-
-    raise ValueError(f"{name} debe ser un booleano válido.")
-
-
-def _read_int(name: str, default: int) -> int:
-    raw_value = os.getenv(name)
-    if raw_value is None or not raw_value.strip():
-        return default
-
-    try:
-        return int(raw_value.strip())
-    except ValueError as exc:
-        raise ValueError(f"{name} debe ser un entero válido.") from exc
-
-
-def _read_float(name: str, default: float) -> float:
-    raw_value = os.getenv(name)
-    if raw_value is None or not raw_value.strip():
-        return default
-
-    try:
-        return float(raw_value.strip())
-    except ValueError as exc:
-        raise ValueError(f"{name} debe ser un número válido.") from exc
-
-
-def _read_optional_int(name: str) -> int | None:
-    raw_value = os.getenv(name)
-    if raw_value is None or not raw_value.strip():
-        return None
-
-    try:
-        return int(raw_value.strip())
-    except ValueError as exc:
-        raise ValueError(f"{name} debe ser un entero válido.") from exc
-
-
-def _read_str(name: str, default: str) -> str:
-    return os.getenv(name, default).strip() or default
-
-
-def _read_optional_str(name: str) -> str | None:
-    raw_value = os.getenv(name)
-    if raw_value is None:
-        return None
-
-    normalized_value = raw_value.strip()
-    return normalized_value or None
-
-
-def _read_csv(
-        name: str,
-        default: tuple[str, ...],
-        *,
-        allow_empty: bool = False,
-) -> tuple[str, ...]:
-    raw_value = os.getenv(name)
-    if raw_value is None:
-        return default
-
-    values = tuple(
-        item.strip()
-        for item in raw_value.split(",")
-        if item.strip()
-    )
-    if allow_empty and not values:
-        return ()
-    return values or default
-
-
-def _read_int_csv(
-        name: str,
-        default: tuple[int, ...],
-        *,
-        allow_empty: bool = False,
-) -> tuple[int, ...]:
-    raw_value = os.getenv(name)
-    if raw_value is None:
-        return default
-
-    raw_items = tuple(
-        item.strip()
-        for item in raw_value.split(",")
-        if item.strip()
-    )
-    if allow_empty and not raw_items:
-        return ()
-
-    try:
-        values = tuple(int(item) for item in raw_items)
-    except ValueError as exc:
-        raise ValueError(
-            f"{name} debe contener IDs enteros separados por comas."
-        ) from exc
-
-    return values or default
 
 
 def _normalize_ticket_ai_base_url(
@@ -197,28 +87,6 @@ def _normalize_ticket_ai_base_url(
     ).rstrip("/")
 
 
-def _resolve_optional_storage_path(name: str) -> Path | None:
-    raw_value = _read_optional_str(name)
-    if raw_value is None:
-        return None
-
-    return _resolve_storage_path(name, raw_value)
-
-
-def _resolve_storage_path(name: str, default: str) -> Path:
-    raw_value = os.getenv(name, default).strip() or default
-    path = Path(raw_value)
-    if path.is_absolute():
-        return path
-
-    project_path = PROJECT_ROOT / path
-    package_path = PACKAGE_ROOT / path
-    if project_path.exists() or not package_path.exists():
-        return project_path
-
-    return package_path
-
-
 @dataclass(frozen=True, slots=True)
 class Settings:
     token: str
@@ -260,6 +128,7 @@ class Settings:
     google_sheets_team_sheet_name: str = DEFAULT_GOOGLE_SHEETS_TEAM_WORKSHEETS_RAW
     google_sheets_match_replays_sheet_name: str = "REPLAY STATS"
     google_sheets_match_standings_sheet_name: str = "MATCH STANDINGS"
+    google_sheets_sanctions_sheet_name: str = "Sanciones"
     ballchasing_api_base_url: str = "https://ballchasing.com/api"
     ballchasing_api_token: str = ""
     ballchasing_upload_visibility: Literal["public", "private", "unlisted"] = "private"
@@ -305,158 +174,166 @@ class Settings:
     ticket_ai_force_escalate_categories: tuple[str, ...] = ()
     ticket_ai_knowledge_base_file: Path = Path("aa_resources/ticket_ai/knowledge_base.json")
     ticket_ai_system_prompt_file: Path = Path("aa_resources/ticket_ai/system_prompt.txt")
+    expected_application_id: int | None = None
+    health_file: Path | None = None
+
+    @classmethod
+    def from_deploy(cls) -> "Settings":
+        """Resolve the selected base and private overrides at startup, never at import time."""
+        return cls._from_values(load_environment(PROJECT_ROOT))
 
     @classmethod
     def from_env(cls) -> "Settings":
-        token = os.getenv("DISCORD_TOKEN", "").strip()
+        """Komodo's existing ticket Action runs this entry point inside the managed container."""
+        if os.getenv("BLBOT_HEALTH_FILE"):
+            return cls.from_deploy()
+        return cls._from_values(Environment(os.environ, PROJECT_ROOT))
+
+    @classmethod
+    def _from_values(cls, env: Environment) -> "Settings":
+        token = env.text("DISCORD_TOKEN", "")
         if not token:
             raise ValueError("Falta la variable de entorno DISCORD_TOKEN.")
 
-        guild_id_raw = os.getenv("DISCORD_GUILD_ID", "").strip()
-        guild_id = None
+        health_file = env.optional_text("BLBOT_HEALTH_FILE")
+        expected_application_id = env.optional_int("BLBOT_APPLICATION_ID")
+        if (health_file or expected_application_id is not None) and (expected_application_id or 0) <= 0:
+            raise ValueError("BLBOT_APPLICATION_ID debe ser el ID positivo de la aplicación de Discord.")
 
-        if guild_id_raw:
-            try:
-                guild_id = int(guild_id_raw)
-            except ValueError as exc:
-                raise ValueError("DISCORD_GUILD_ID debe ser un entero válido.") from exc
-
-        command_prefix = _read_str("BOT_PREFIX", "!")
-        environment_raw = _read_str("BOT_ENV", "development").lower()
+        guild_id = env.optional_int("DISCORD_GUILD_ID")
+        command_prefix = env.text("BOT_PREFIX", "!")
+        environment_raw = env.text("BOT_ENV", "development").lower()
         if environment_raw not in {"development", "production"}:
             raise ValueError("BOT_ENV debe ser `development` o `production`.")
 
         default_sync_scope = "guild" if environment_raw == "development" else "global"
-        sync_scope_raw = _read_str("BOT_SYNC_SCOPE", default_sync_scope).lower()
+        sync_scope_raw = env.text("BOT_SYNC_SCOPE", default_sync_scope).lower()
         if sync_scope_raw not in {"guild", "global"}:
             raise ValueError("BOT_SYNC_SCOPE debe ser `guild` o `global`.")
 
         if sync_scope_raw == "guild" and guild_id is None:
             raise ValueError(
-                "BOT_SYNC_SCOPE=guild requiere que DISCORD_GUILD_ID este configurado."
+                "BOT_SYNC_SCOPE=guild requiere que DISCORD_GUILD_ID esté configurado."
             )
 
-        default_locale = _read_str("BOT_DEFAULT_LOCALE", "es-ES")
-        locales_dir = _resolve_storage_path("BOT_LOCALES_DIR", "aa_resources/locales")
-        log_level = _read_str("BOT_LOG_LEVEL", "INFO").upper()
-        log_dir = _resolve_storage_path("BOT_LOG_DIR", "aa_var/logs")
-        log_max_bytes = _read_int("BOT_LOG_MAX_BYTES", 1_048_576)
-        log_backup_count = _read_int("BOT_LOG_BACKUP_COUNT", 5)
-        log_all_messages = _read_bool("BOT_LOG_ALL_MESSAGES", False)
-        channel_access_range_start_role_id = _read_int(
+        default_locale = env.text("BOT_DEFAULT_LOCALE", "es-ES")
+        locales_dir = env.path("BOT_LOCALES_DIR", "aa_resources/locales")
+        log_level = env.text("BOT_LOG_LEVEL", "INFO").upper()
+        log_dir = env.path("BOT_LOG_DIR", "aa_var/logs")
+        log_max_bytes = env.integer("BOT_LOG_MAX_BYTES", 1_048_576)
+        log_backup_count = env.integer("BOT_LOG_BACKUP_COUNT", 5)
+        log_all_messages = env.boolean("BOT_LOG_ALL_MESSAGES", False)
+        channel_access_range_start_role_id = env.integer(
             "BOT_CHANNEL_ACCESS_RANGE_START_ROLE_ID",
             1_364_338_457_106_845_717,
         )
-        channel_access_range_end_role_id = _read_int(
+        channel_access_range_end_role_id = env.integer(
             "BOT_CHANNEL_ACCESS_RANGE_END_ROLE_ID",
             1_364_336_738_323_009_796,
         )
-        participant_role_id = _read_int(
+        participant_role_id = env.integer(
             "BOT_PARTICIPANT_ROLE_ID",
             1_409_540_956_809_859_112,
         )
-        player_role_id = _read_int(
+        player_role_id = env.integer(
             "BOT_PLAYER_ROLE_ID",
             1_376_297_465_220_825_108,
         )
-        auto_assign_player_roles_on_join = _read_bool(
+        auto_assign_player_roles_on_join = env.boolean(
             "BOT_AUTO_ASSIGN_PLAYER_ROLES_ON_JOIN",
             True,
         )
-        team_role_removal_announcement_channel_id = _read_int(
+        team_role_removal_announcement_channel_id = env.integer(
             "BOT_TEAM_ROLE_REMOVAL_ANNOUNCEMENT_CHANNEL_ID",
             1_495_200_649_107_869_808,
         )
-        staff_ceo_role_id = _read_int(
+        staff_ceo_role_id = env.integer(
             "BOT_STAFF_CEO_ROLE_ID",
             1_493_595_275_837_706_292,
         )
-        staff_analyst_role_id = _read_int(
+        staff_analyst_role_id = env.integer(
             "BOT_STAFF_ANALYST_ROLE_ID",
             1_495_257_914_439_499_907,
         )
-        staff_coach_role_id = _read_int(
+        staff_coach_role_id = env.integer(
             "BOT_STAFF_COACH_ROLE_ID",
             1_376_299_092_216_516_699,
         )
-        staff_manager_role_id = _read_int(
+        staff_manager_role_id = env.integer(
             "BOT_STAFF_MANAGER_ROLE_ID",
             1_376_297_612_654_936_215,
         )
-        staff_second_manager_role_id = _read_int(
+        staff_second_manager_role_id = env.integer(
             "BOT_STAFF_SECOND_MANAGER_ROLE_ID",
             1_495_257_914_439_499_907,
         )
-        staff_captain_role_id = _read_int(
+        staff_captain_role_id = env.integer(
             "BOT_STAFF_CAPTAIN_ROLE_ID",
             1_493_595_896_179_327_097,
         )
-        gold_division_category_id = _read_int(
+        gold_division_category_id = env.integer(
             "BOT_GOLD_DIVISION_CATEGORY_ID",
             1_487_858_997_812_789_298,
         )
-        silver_division_category_id = _read_int(
+        silver_division_category_id = env.integer(
             "BOT_SILVER_DIVISION_CATEGORY_ID",
             1_487_859_192_256_790_630,
         )
-        archived_match_channel_category_id = _read_int(
+        archived_match_channel_category_id = env.integer(
             "BOT_ARCHIVED_MATCH_CHANNEL_CATEGORY_ID",
             1_498_977_374_786_818_118,
         )
-        archived_match_channel_separator_id = _read_int(
+        archived_match_channel_separator_id = env.integer(
             "BOT_ARCHIVED_MATCH_CHANNEL_SEPARATOR_ID",
             1_498_977_799_426_277_376,
         )
-        timezone = _read_str("BOT_TIMEZONE", "local")
+        timezone = env.text("BOT_TIMEZONE", "local")
         try:
             resolve_timezone(timezone)
         except ValueError as exc:
             raise ValueError(
                 "BOT_TIMEZONE debe ser `local`, un offset como `+02:00`, o una zona IANA valida."
             ) from exc
-        match_channel_ticket_url = _read_str(
+        match_channel_ticket_url = env.text(
             "BOT_MATCH_CHANNEL_TICKET_URL",
             "https://canary.discord.com/channels/1016819103555657851/1016824990949179512",
         )
-        match_channel_rules_url = _read_str(
+        match_channel_rules_url = env.text(
             "BOT_MATCH_CHANNEL_RULES_URL",
             "https://canary.discord.com/channels/1016819103555657851/1363537934665515351",
         )
-        match_channel_extra_role_ids = _read_int_csv(
-            "BOT_MATCH_CHANNEL_EXTRA_ROLE_IDS",
-            (),
-            allow_empty=True,
-        )
-        match_schedule_state_file = _resolve_storage_path(
+        match_channel_extra_role_ids = env.integer_csv("BOT_MATCH_CHANNEL_EXTRA_ROLE_IDS")
+        match_schedule_state_file = env.path(
             "BOT_MATCH_SCHEDULE_STATE_FILE",
             "aa_var/match_schedules/scheduled_matches.json",
         )
-        mmr_media_limit = _read_int("BOT_MMR_MEDIA_LIMIT", 1_400)
-        google_service_account_file = _resolve_optional_storage_path(
+        mmr_media_limit = env.integer("BOT_MMR_MEDIA_LIMIT", 1_400)
+        google_service_account_file = env.optional_path(
             "BOT_GOOGLE_SERVICE_ACCOUNT_FILE"
         )
-        google_sheets_spreadsheet_id = _read_str(
+        google_sheets_spreadsheet_id = env.text(
             "BOT_GOOGLE_SHEETS_SPREADSHEET_ID",
             "",
         )
-        google_sheets_team_sheet_name = _read_str(
+        google_sheets_team_sheet_name = env.text(
             "BOT_GOOGLE_SHEETS_TEAM_SHEET_NAME",
             DEFAULT_GOOGLE_SHEETS_TEAM_WORKSHEETS_RAW,
         )
-        google_sheets_match_replays_sheet_name = _read_str(
+        google_sheets_match_replays_sheet_name = env.text(
             "BOT_GOOGLE_SHEETS_MATCH_REPLAYS_SHEET_NAME",
             "REPLAY STATS",
         )
-        google_sheets_match_standings_sheet_name = _read_str(
+        google_sheets_match_standings_sheet_name = env.text(
             "BOT_GOOGLE_SHEETS_MATCH_STANDINGS_SHEET_NAME",
             "MATCH STANDINGS",
         )
-        ballchasing_api_base_url = _read_str(
+        google_sheets_sanctions_sheet_name = env.text("BOT_GOOGLE_SHEETS_SANCTIONS_SHEET_NAME", "Sanciones")
+        ballchasing_api_base_url = env.text(
             "BOT_BALLCHASING_API_BASE_URL",
             "https://ballchasing.com/api",
         )
-        ballchasing_api_token = _read_str("BOT_BALLCHASING_API_TOKEN", "")
-        ballchasing_upload_visibility = _read_str(
+        ballchasing_api_token = env.optional_text("BOT_BALLCHASING_API_TOKEN") or ""
+        ballchasing_upload_visibility = env.text(
             "BOT_BALLCHASING_UPLOAD_VISIBILITY",
             "private",
         ).lower()
@@ -464,61 +341,60 @@ class Settings:
             raise ValueError(
                 "BOT_BALLCHASING_UPLOAD_VISIBILITY debe ser `public`, `private` o `unlisted`."
             )
-        ballchasing_group_id = _read_optional_str("BOT_BALLCHASING_GROUP_ID")
-        ballchasing_auto_groups_enabled = _read_bool(
+        ballchasing_group_id = env.optional_text("BOT_BALLCHASING_GROUP_ID")
+        ballchasing_auto_groups_enabled = env.boolean(
             "BOT_BALLCHASING_AUTO_GROUPS_ENABLED",
             False,
         )
-        ballchasing_request_timeout_seconds = _read_int(
+        ballchasing_request_timeout_seconds = env.integer(
             "BOT_BALLCHASING_REQUEST_TIMEOUT_SECONDS",
             60,
         )
-        ballchasing_poll_interval_seconds = _read_float(
+        ballchasing_poll_interval_seconds = env.number(
             "BOT_BALLCHASING_POLL_INTERVAL_SECONDS",
             3.0,
         )
-        ballchasing_max_poll_attempts = _read_int(
+        ballchasing_max_poll_attempts = env.integer(
             "BOT_BALLCHASING_MAX_POLL_ATTEMPTS",
             20,
         )
-        ballchasing_min_request_interval_seconds = _read_float(
+        ballchasing_min_request_interval_seconds = env.number(
             "BOT_BALLCHASING_MIN_REQUEST_INTERVAL_SECONDS",
             0.75,
         )
-        ballchasing_rate_limit_retry_seconds = _read_float(
+        ballchasing_rate_limit_retry_seconds = env.number(
             "BOT_BALLCHASING_RATE_LIMIT_RETRY_SECONDS",
             10.0,
         )
-        ballchasing_rate_limit_max_retries = _read_int(
+        ballchasing_rate_limit_max_retries = env.integer(
             "BOT_BALLCHASING_RATE_LIMIT_MAX_RETRIES",
             3,
         )
-        team_profile_font_path = _resolve_optional_storage_path(
+        team_profile_font_path = env.optional_path(
             "BOT_TEAM_PROFILE_FONT_PATH"
         )
-        replay_name_parser_enabled = _read_bool("BOT_REPLAY_NAME_PARSER_ENABLED", True)
-        replay_name_parser_path = _resolve_storage_path(
-            "BOT_REPLAY_NAME_PARSER_PATH",
-            "aa_var/tools/rrrocket/" + ("rrrocket.exe" if os.name == "nt" else "rrrocket"),
+        replay_name_parser_enabled = env.boolean("BOT_REPLAY_NAME_PARSER_ENABLED", True)
+        replay_name_parser_path = env.optional_path("BOT_REPLAY_NAME_PARSER_PATH") or (
+                PROJECT_ROOT / "aa_var/tools/rrrocket" / ("rrrocket.exe" if os.name == "nt" else "rrrocket")
         )
-        replay_name_parser_timeout_seconds = _read_int("BOT_REPLAY_NAME_PARSER_TIMEOUT_SECONDS", 10)
+        replay_name_parser_timeout_seconds = env.integer("BOT_REPLAY_NAME_PARSER_TIMEOUT_SECONDS", 10)
         if not 1 <= replay_name_parser_timeout_seconds <= 60:
             raise ValueError("BOT_REPLAY_NAME_PARSER_TIMEOUT_SECONDS debe estar entre 1 y 60.")
-        ticket_forum_channel_id = _read_optional_int("BOT_TICKET_FORUM_CHANNEL_ID")
-        ticket_state_file = _resolve_storage_path(
+        ticket_forum_channel_id = env.optional_int("BOT_TICKET_FORUM_CHANNEL_ID")
+        ticket_state_file = env.path(
             "BOT_TICKET_STATE_FILE",
             "aa_var/tickets/active_tickets.json",
         )
-        pending_team_signing_assignments_file = _resolve_storage_path(
+        pending_team_signing_assignments_file = env.path(
             "BOT_PENDING_TEAM_SIGNING_ASSIGNMENTS_FILE",
             "aa_var/team_signing/pending_assignments.json",
         )
-        ticket_ai_enabled = _read_bool("BOT_TICKET_AI_ENABLED", False)
-        ticket_ai_auto_reply_enabled = _read_bool(
+        ticket_ai_enabled = env.boolean("BOT_TICKET_AI_ENABLED", False)
+        ticket_ai_auto_reply_enabled = env.boolean(
             "BOT_TICKET_AI_AUTO_REPLY_ENABLED",
             False,
         )
-        ticket_ai_provider = _read_str(
+        ticket_ai_provider = env.text(
             "BOT_TICKET_AI_PROVIDER",
             "openai_compatible",
         ).lower()
@@ -526,60 +402,54 @@ class Settings:
             raise ValueError(
                 "BOT_TICKET_AI_PROVIDER debe ser `openai_compatible` u `ollama_native`."
             )
-        ticket_ai_base_url = _read_optional_str("BOT_TICKET_AI_BASE_URL")
+        ticket_ai_base_url = env.optional_text("BOT_TICKET_AI_BASE_URL")
         if ticket_ai_base_url is None:
-            legacy_base_url = _read_optional_str("BOT_TICKET_AI_OLLAMA_BASE_URL")
-            if legacy_base_url is not None:
-                ticket_ai_base_url = legacy_base_url
-            elif ticket_ai_provider == "openai_compatible":
+            if ticket_ai_provider == "openai_compatible":
                 ticket_ai_base_url = "http://127.0.0.1:11434/v1"
             else:
                 ticket_ai_base_url = "http://127.0.0.1:11434"
-        ticket_ai_api_key = _read_str(
-            "BOT_TICKET_AI_API_KEY",
-            "ollama",
-        )
+        ticket_ai_api_key = env.optional_text("BOT_TICKET_AI_API_KEY") or "ollama"
         ticket_ai_base_url = _normalize_ticket_ai_base_url(
             ticket_ai_provider,
             ticket_ai_base_url,
         )
-        ticket_ai_model = _read_str(
+        ticket_ai_model = env.text(
             "BOT_TICKET_AI_MODEL",
             "qwen2.5:3b",
         )
-        ticket_ai_temperature = _read_float(
+        ticket_ai_temperature = env.number(
             "BOT_TICKET_AI_TEMPERATURE",
             0.2,
         )
-        ticket_ai_request_timeout_seconds = _read_int(
+        ticket_ai_request_timeout_seconds = env.integer(
             "BOT_TICKET_AI_REQUEST_TIMEOUT_SECONDS",
             60,
         )
-        ticket_ai_keep_alive = _read_str(
+        ticket_ai_keep_alive = env.text(
             "BOT_TICKET_AI_KEEP_ALIVE",
             "15m",
         )
-        ticket_ai_max_context_messages = _read_int(
+        ticket_ai_max_context_messages = env.integer(
             "BOT_TICKET_AI_MAX_CONTEXT_MESSAGES",
             6,
         )
-        ticket_ai_max_knowledge_matches = _read_int(
+        ticket_ai_max_knowledge_matches = env.integer(
             "BOT_TICKET_AI_MAX_KNOWLEDGE_MATCHES",
             4,
         )
-        ticket_ai_max_knowledge_characters = _read_int(
+        ticket_ai_max_knowledge_characters = env.integer(
             "BOT_TICKET_AI_MAX_KNOWLEDGE_CHARACTERS",
             4_000,
         )
-        ticket_ai_max_output_tokens = _read_int(
+        ticket_ai_max_output_tokens = env.integer(
             "BOT_TICKET_AI_MAX_OUTPUT_TOKENS",
             300,
         )
-        ticket_ai_auto_reply_min_confidence = _read_int(
+        ticket_ai_auto_reply_min_confidence = env.integer(
             "BOT_TICKET_AI_AUTO_REPLY_MIN_CONFIDENCE",
             70,
         )
-        ticket_ai_autoreply_categories = _read_csv(
+        ticket_ai_autoreply_categories = env.csv(
             "BOT_TICKET_AI_AUTOREPLY_CATEGORIES",
             (
                 "general",
@@ -590,22 +460,24 @@ class Settings:
                 "social",
             ),
         )
-        ticket_ai_force_escalate_categories = _read_csv(
+        ticket_ai_force_escalate_categories = env.csv(
             "BOT_TICKET_AI_FORCE_ESCALATE_CATEGORIES",
             (),
             allow_empty=True,
         )
-        ticket_ai_knowledge_base_file = _resolve_storage_path(
+        ticket_ai_knowledge_base_file = env.path(
             "BOT_TICKET_AI_KNOWLEDGE_BASE_FILE",
             "aa_resources/ticket_ai/knowledge_base.json",
         )
-        ticket_ai_system_prompt_file = _resolve_storage_path(
+        ticket_ai_system_prompt_file = env.path(
             "BOT_TICKET_AI_SYSTEM_PROMPT_FILE",
             "aa_resources/ticket_ai/system_prompt.txt",
         )
 
         return cls(
             token=token,
+            expected_application_id=expected_application_id,
+            health_file=Path(health_file) if health_file else None,
             guild_id=guild_id,
             command_prefix=command_prefix,
             environment=environment_raw,
@@ -644,6 +516,7 @@ class Settings:
             google_sheets_team_sheet_name=google_sheets_team_sheet_name,
             google_sheets_match_replays_sheet_name=google_sheets_match_replays_sheet_name,
             google_sheets_match_standings_sheet_name=google_sheets_match_standings_sheet_name,
+            google_sheets_sanctions_sheet_name=google_sheets_sanctions_sheet_name,
             ballchasing_api_base_url=ballchasing_api_base_url,
             ballchasing_api_token=ballchasing_api_token,
             ballchasing_upload_visibility=ballchasing_upload_visibility,

@@ -1,4 +1,11 @@
 .env
+.env.*
+*.env
+!/aa_server/deploy/example.env
+/aa_server/deploy/credentials/
+/aa_server/releases/
+**/service-account.json
+**/service.json
 __pycache__/
 .import_linter_cache/
 .uv-cache/
@@ -9,9 +16,10 @@ logs/
 aa_var/
 dist/
 build/
-aa_resources/google/service-account.json
 .codex/
 out/
 /.runtime/
+/.blbot/
+/.win01-decision.json
 /.venv/
 /backup/

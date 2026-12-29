@@ -26,6 +26,7 @@ class TeamSheetLookupConfig:
     spreadsheet_id: str
     worksheet_names: tuple[str, ...]
     service_account_file: Path
+    sanctions_sheet_name: str = "Sanciones"
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "TeamSheetLookupConfig":
@@ -51,6 +52,7 @@ class TeamSheetLookupConfig:
             spreadsheet_id=settings.google_sheets_spreadsheet_id,
             worksheet_names=_parse_sheet_names(settings.google_sheets_team_sheet_name),
             service_account_file=settings.google_service_account_file,
+            sanctions_sheet_name=settings.google_sheets_sanctions_sheet_name,
         )
 
 

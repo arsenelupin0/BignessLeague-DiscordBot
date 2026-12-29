@@ -1,0 +1,33 @@
+services:
+  bot:
+    build:
+      context: "/home/bl-user/Bigness League/Discord Bot/aa_server/releases/${BLBOT_REVISION:-unconfigured}"
+      dockerfile: aa_server/komodo/Dockerfile.git
+      labels:
+        org.opencontainers.image.revision: "${BLBOT_REVISION:-unconfigured}"
+    pull_policy: build
+    user: "1005:1005"
+    init: true
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    environment:
+      TZ: Europe/Madrid
+      BLBOT_HEALTH_FILE: /tmp/blbot-ready
+    volumes:
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_server/deploy/credentials/service-account.json"
+        target: /app/aa_server/deploy/credentials/service-account.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [ "CMD", "python", "-m", "bigness_league_bot.app.health" ]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"

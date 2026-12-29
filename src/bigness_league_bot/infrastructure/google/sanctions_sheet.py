@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import astuple, dataclass
 from functools import wraps
 from threading import RLock
@@ -14,7 +15,8 @@ from bigness_league_bot.infrastructure.google.team_sheets.config import TeamShee
 from bigness_league_bot.infrastructure.google.team_sheets.http_errors import extract_http_error_message
 from bigness_league_bot.infrastructure.i18n.keys import I18N
 
-SHEET_NAME = "Sanciones"
+type SheetCell = str | int | float | bool | None
+
 _sheet = I18N.sanctions.sheet
 TABLE_TITLE = _sheet.title.default
 HEADERS = tuple(key.default for key in (
@@ -36,8 +38,9 @@ def serialized_standings_write(function):
     return locked
 
 
-def sheet_range(title: str, area: str) -> str:
-    return "'" + title.replace("'", "''") + "'!" + area
+def sheet_range(title: str, area: str = "") -> str:
+    quoted = "'" + title.replace("'", "''") + "'"
+    return f"{quoted}!{area}" if area else quoted
 
 
 def values_update(title: str, area: str, values: list[list[object]]) -> dict[str, object]:
@@ -53,7 +56,7 @@ class SanctionsLedger:
     initialized: bool
 
 
-def parse_ledger(values: list[list[object]], *, merged_end_row: int = 0) -> SanctionsLedger:
+def parse_ledger(values: Sequence[Sequence[SheetCell]], *, merged_end_row: int = 0) -> SanctionsLedger:
     headers = [index for index, row in enumerate(values)
                if tuple(row[:len(HEADERS)]) == HEADERS]
     if not headers:
@@ -68,7 +71,7 @@ def parse_ledger(values: list[list[object]], *, merged_end_row: int = 0) -> Sanc
     records: list[StandingsSanction] = []
     rows: list[int] = []
     identifiers: set[str] = set()
-    active_ai: set[tuple[str, str, int, int]] = set()
+    active_ai: set[tuple[str, str, int | None, int | None]] = set()
     for index in range(header_index + 1, len(values)):
         row = values[index]
         if not any(str(cell).strip() for cell in row):
@@ -78,10 +81,14 @@ def parse_ledger(values: list[list[object]], *, merged_end_row: int = 0) -> Sanc
         fields = [str(value).strip() for value in row[:len(HEADERS)]]
         fields.extend([""] * (len(HEADERS) - len(fields)))
         try:
-            fields[5] = int(fields[5])
-            fields[8] = int(fields[8]) if fields[8] else None
-            fields[9] = int(fields[9]) if fields[9] else None
-            record = StandingsSanction(*fields)
+            record = StandingsSanction(
+                identifier=fields[0], worksheet=fields[1], season=fields[2], division=fields[3],
+                team_name=fields[4], points=int(fields[5]), reason=fields[6], kind=fields[7],
+                matchday=int(fields[8]) if fields[8] else None,
+                match_number=int(fields[9]) if fields[9] else None,
+                state=fields[10], created_at=fields[11], created_by=fields[12],
+                annulled_at=fields[13], annulled_by=fields[14], annulment_reason=fields[15],
+            )
             validate_sanction(record)
         except (ValueError, TypeError) as exc:
             raise sanction_error("invalid_record", identifier=f"A{index + 1}:P{index + 1}") from exc
@@ -99,12 +106,14 @@ def parse_ledger(values: list[list[object]], *, merged_end_row: int = 0) -> Sanc
                            max(len(values) + 1, header_index + 2), True)
 
 
-def ledger_updates(ledger: SanctionsLedger, records: tuple[StandingsSanction, ...]) -> list[dict[str, object]]:
+def ledger_updates(
+        ledger: SanctionsLedger, records: tuple[StandingsSanction, ...], *, sheet_name: str,
+) -> list[dict[str, object]]:
     updates = []
     if not ledger.initialized:
         updates.extend([
-            values_update(SHEET_NAME, f"A{ledger.header_row - 1}", [[TABLE_TITLE]]),
-            values_update(SHEET_NAME, f"A{ledger.header_row}:P{ledger.header_row}", [list(HEADERS)]),
+            values_update(sheet_name, f"A{ledger.header_row - 1}", [[TABLE_TITLE]]),
+            values_update(sheet_name, f"A{ledger.header_row}:P{ledger.header_row}", [list(HEADERS)]),
         ])
     old = {record.identifier: (record, row) for record, row in zip(ledger.records, ledger.record_rows)}
     next_row = ledger.next_row
@@ -118,7 +127,7 @@ def ledger_updates(ledger: SanctionsLedger, records: tuple[StandingsSanction, ..
             row = next_row
             next_row += 1
         values = ["" if value is None else value for value in astuple(record)]
-        updates.append(values_update(SHEET_NAME, f"A{row}:P{row}", [values]))
+        updates.append(values_update(sheet_name, f"A{row}:P{row}", [values]))
     return updates
 
 
@@ -127,13 +136,13 @@ class SanctionsSheetStore:
         self.config = config
 
     def read(self, service: Any) -> SanctionsLedger:
-        values = self.read_values(service, sheet_range(SHEET_NAME, "A:Z"))
+        values = self.read_values(service, sheet_range(self.config.sanctions_sheet_name, "A:Z"))
         ledger = parse_ledger(values)
         if not ledger.initialized:
             raise sanction_error("table")
         return ledger
 
-    def read_values(self, service: Any, area: str) -> list[list[object]]:
+    def read_values(self, service: Any, area: str) -> list[list[SheetCell]]:
         try:
             response = service.spreadsheets().values().get(
                 spreadsheetId=self.config.spreadsheet_id, range=area,

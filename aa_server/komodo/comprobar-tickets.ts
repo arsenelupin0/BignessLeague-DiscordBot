@@ -7,7 +7,7 @@ import json
 from bigness_league_bot.core.settings import Settings
 from bigness_league_bot.infrastructure.discord.tickets import TicketStateStore
 
-settings = Settings.from_env()
+settings = Settings.from_deploy()
 tickets = TicketStateStore(settings.ticket_state_file).active_records()
 print(f"Tickets activos en el almacén: {len(tickets)}")
 

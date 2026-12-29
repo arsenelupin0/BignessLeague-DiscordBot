@@ -1063,7 +1063,7 @@ class _MessagesAdminSync:
     guild_id_required: TranslationKey = TranslationKey(key="messages.admin.sync.guild_id_required",
                                                        default_text="No se puede operar sobre comandos de guild sin `DISCORD_GUILD_ID`.")
     scope_locked: TranslationKey = TranslationKey(key="messages.admin.sync.scope_locked",
-                                                  default_text="El bot est\u00e1 configurado para `BOT_SYNC_SCOPE={sync_scope}`. Cambia el `.env` y reinicia si quieres usar el otro scope.")
+                                                  default_text="El bot usa `BOT_SYNC_SCOPE={sync_scope}`. Para cambiar el \u00e1mbito, edita el perfil activo en `aa_server/deploy/` y reinicia el bot.")
     completed: TranslationKey = TranslationKey(key="messages.admin.sync.completed",
                                                default_text="Sincronizaci\u00f3n completada: {summary}")
     pruned: TranslationKey = TranslationKey(key="messages.admin.sync.pruned",

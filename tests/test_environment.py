@@ -1,181 +1,186 @@
 from __future__ import annotations
 
 import os
+import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from bigness_league_bot.core.environment import load_environment
+from dotenv import dotenv_values
+
+from bigness_league_bot.core import settings
+from bigness_league_bot.core.settings import Settings
+
+TEMPLATES = Path(__file__).resolve().parents[1] / "aa_server/deploy"
+SHEET_KEYS = (
+    "BOT_GOOGLE_SHEETS_TEAM_SHEET_NAME",
+    "BOT_GOOGLE_SHEETS_MATCH_REPLAYS_SHEET_NAME",
+    "BOT_GOOGLE_SHEETS_MATCH_STANDINGS_SHEET_NAME",
+)
 
 
 class EnvironmentTests(unittest.TestCase):
     def setUp(self) -> None:
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        environment = patch.dict(os.environ, {}, clear=True)
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.deploy = self.root / "aa_server/deploy"
+        self.deploy.mkdir(parents=True)
+        for name in ("development.env.example", "production.env.example"):
+            shutil.copyfile(TEMPLATES / name, self.deploy / name)
+        self.enterContext(patch.object(settings, "PROJECT_ROOT", self.root))
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
 
-    def write(self, name: str, content: str) -> None:
-        (self.root / name).write_text(content, encoding="utf-8")
+    def profile(self, name="development", **overrides: str | None) -> Path:
+        values = {"DISCORD_TOKEN": f"{name}-token", **overrides}
+        target = self.deploy / f"{name}.env"
+        target.write_text(
+            "".join(f"{key}={value}\n" for key, value in values.items() if value is not None),
+            encoding="utf-8-sig",
+        )
+        return target
 
-    def test_process_selects_production_despite_local_development_selector(self) -> None:
-        self.write(".env", "BOT_ENV=development\nDISCORD_TOKEN=local-secret\n")
-        self.write(".env.production", "BOT_ENV=production\nSHEETS=OFFICIAL\nCHANNEL=2\n")
-        os.environ["BOT_ENV"] = "production"
-        self.assertEqual(load_environment(self.root), "production")
-        self.assertEqual(os.environ["BOT_ENV"], "production")
-        self.assertEqual(os.environ["SHEETS"], "OFFICIAL")
-        self.assertEqual(os.environ["CHANNEL"], "2")
-        self.assertEqual(os.environ["DISCORD_TOKEN"], "local-secret")
+    def base(self, **overrides: str | None) -> Path:
+        target = self.deploy / "development.env.example"
+        lines = (TEMPLATES / target.name).read_text(encoding="utf-8").splitlines()
+        retained = [line for line in lines if line.partition("=")[0] not in overrides]
+        retained.extend(f"{key}={value}" for key, value in overrides.items() if value is not None)
+        target.write_text("\n".join(retained) + "\n", encoding="utf-8")
+        return target
 
-    def test_explicit_process_values_override_both_files(self) -> None:
-        self.write(".env", "BOT_ENV=development\nDISCORD_TOKEN=base\n")
-        self.write(".env.production", "SHEETS=OFFICIAL\n")
-        os.environ.update(BOT_ENV="production", DISCORD_TOKEN="service")
-        load_environment(self.root)
-        self.assertEqual(os.environ["DISCORD_TOKEN"], "service")
-        self.assertEqual(os.environ["SHEETS"], "OFFICIAL")
+    def test_partial_overrides_preserve_empty_values_and_follow_base_changes_without_copy(self):
+        private = self.profile(BOT_PREFIX="?", BOT_TEAM_PROFILE_FONT_PATH="")
+        original = private.read_bytes()
+        for limit in (1400, 1550):
+            template = self.base(BOT_MMR_MEDIA_LIMIT=str(limit), BOT_PREFIX="!", BOT_TEAM_PROFILE_FONT_PATH="font.ttf")
+            before = template.read_bytes()
+            config = Settings.from_deploy()
+            self.assertEqual(config.mmr_media_limit, limit)
+            self.assertEqual(config.command_prefix, "?")
+            self.assertIsNone(config.team_profile_font_path)
+            self.assertEqual(template.read_bytes(), before)
+            self.assertEqual(private.read_bytes(), original)
 
-    def test_local_file_can_select_production_and_override_profile(self) -> None:
-        self.write(".env", "BOT_ENV=production\nSHEETS=CUSTOM\nPREFIX=!\n")
-        self.write(".env.production", "SHEETS=OFFICIAL\n")
-        self.assertEqual(load_environment(self.root), "production")
-        self.assertEqual(os.environ["SHEETS"], "CUSTOM")
-        self.assertEqual(os.environ["PREFIX"], "!")
+    def test_selected_template_is_required_even_with_a_private_file(self):
+        self.profile()
+        (self.deploy / "development.env.example").unlink()
+        with self.assertRaisesRegex(ValueError, "development.env.example"):
+            Settings.from_deploy()
 
-    def test_development_uses_its_selected_file(self) -> None:
-        self.write(".env", "BOT_ENV=development\nDISCORD_TOKEN=local-secret\n")
-        self.write(".env.development", "SHEETS=TEST\n")
-        self.write(".env.production", "SHEETS=OFFICIAL\n")
-        self.assertEqual(load_environment(self.root), "development")
-        self.assertEqual(os.environ["SHEETS"], "TEST")
+    def test_guide_root_and_unselected_profile_are_not_read(self):
+        self.profile()
+        for path in (self.root / ".env", self.root / ".env.development", self.deploy / "example.env",
+                     self.deploy / "production.env", self.deploy / "production.env.example"):
+            path.write_text("BOT_ENV=production\nDISCORD_TOKEN=foreign\n", encoding="utf-8")
+        self.assertEqual(Settings.from_deploy().token, "development-token")
 
-    def test_development_local_credentials_replace_inherited_production_token(self) -> None:
-        self.write(".env", "BOT_ENV=development\nDISCORD_TOKEN=test-bot-token\n")
-        self.write(".env.development", "DISCORD_GUILD_ID=123\nDISCORD_TOKEN=\n")
-        self.write(".env.production", "DISCORD_GUILD_ID=456\nDISCORD_TOKEN=production-token\n")
-        os.environ["DISCORD_TOKEN"] = "inherited-production-token"
+    def test_base_cannot_hide_secrets_or_invalid_selector_behind_private_overrides(self):
+        self.profile(BOT_ENV="development", BOT_TICKET_AI_API_KEY="test", BOT_BALLCHASING_API_TOKEN="")
+        for key in ("DISCORD_TOKEN", "BOT_TICKET_AI_API_KEY", "BOT_BALLCHASING_API_TOKEN",
+                    "BOT_ENV", "BLBOT_HEALTH_FILE"):
+            self.base(**{key: "invalid-value"})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key) as error:
+                Settings.from_deploy()
+            self.assertNotIn("invalid-value", str(error.exception))
 
-        self.assertEqual(load_environment(self.root), "development")
-        self.assertEqual(os.environ["DISCORD_TOKEN"], "test-bot-token")
-        self.assertEqual(os.environ["DISCORD_GUILD_ID"], "123")
+    def test_profile_selection_never_changes_process_or_imports_inherited_values(self):
+        self.profile(BLBOT_APPLICATION_ID=None)
+        self.profile("production", BLBOT_APPLICATION_ID="456")
+        os.environ.update(DISCORD_TOKEN="unrelated", BLBOT_APPLICATION_ID="123", BOT_PLAYER_ROLE_ID="1",
+                          BOT_BALLCHASING_API_TOKEN="foreign", BOT_TICKET_AI_API_KEY="foreign")
+        original = dict(os.environ)
+        development = Settings.from_deploy()
+        self.assertEqual(os.environ, original)
+        self.assertEqual(development.environment, "development")
+        self.assertEqual(development.token, "development-token")
+        self.assertIsNone(development.expected_application_id)
+        self.assertNotEqual(development.player_role_id, 1)
+        self.assertFalse(development.ballchasing_api_token)
+        self.assertNotEqual(development.ticket_ai_api_key, "foreign")
 
-    def test_development_local_settings_override_inherited_values(self) -> None:
-        self.write(".env", "BOT_ENV=production\nDISCORD_GUILD_ID=123\n")
-        self.write(".env.development", "DISCORD_GUILD_ID=456\n")
-        os.environ.update(BOT_ENV="development", DISCORD_GUILD_ID="789")
-
-        self.assertEqual(load_environment(self.root), "development")
-        self.assertEqual(os.environ["BOT_ENV"], "development")
-        self.assertEqual(os.environ["DISCORD_GUILD_ID"], "123")
-
-    def test_development_preserves_process_settings_absent_from_local_file(self) -> None:
-        self.write(".env", "BOT_ENV=development\n")
-        self.write(".env.development", "DISCORD_TOKEN=\n")
-        os.environ["DISCORD_TOKEN"] = "explicit-test-token"
-
-        load_environment(self.root)
-        self.assertEqual(os.environ["DISCORD_TOKEN"], "explicit-test-token")
-
-    def test_no_selector_defaults_to_development(self) -> None:
-        self.write(".env.development", "SHEETS=TEST\n")
-        self.assertEqual(load_environment(self.root), "development")
-        self.assertEqual(os.environ["SHEETS"], "TEST")
-
-    def test_selected_file_cannot_switch_environment(self) -> None:
         os.environ["BOT_ENV"] = " Production "
-        self.write(".env.production", "BOT_ENV=development\nSHEETS=OFFICIAL\n")
-        self.assertEqual(load_environment(self.root), "production")
-        self.assertEqual(os.environ["BOT_ENV"], "production")
-        self.assertEqual(os.environ["SHEETS"], "OFFICIAL")
+        production = Settings.from_deploy()
+        self.assertEqual(production.environment, "production")
+        self.assertEqual(production.token, "production-token")
+        self.assertEqual(production.expected_application_id, 456)
+        self.assertNotEqual(production.guild_id, development.guild_id)
+        self.assertEqual(os.environ["DISCORD_TOKEN"], "unrelated")
 
-    def test_missing_selected_file_keeps_base_values(self) -> None:
-        self.write(".env", "BOT_ENV=production\nSHEETS=OFFICIAL\n")
-        load_environment(self.root)
-        self.assertEqual(os.environ["SHEETS"], "OFFICIAL")
+    def test_missing_private_file_never_falls_back_to_root_process_or_another_profile(self):
+        self.profile("production")
+        os.environ["DISCORD_TOKEN"] = "foreign"
+        for path in (self.root / ".env", self.root / ".env.development", self.deploy / "example.env"):
+            path.write_text("BOT_ENV=production\nDISCORD_TOKEN=foreign\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "development.env"):
+            Settings.from_deploy()
 
-    def test_production_keeps_all_private_credentials_from_untracked_base(self) -> None:
-        self.write(".env", "BOT_ENV=development\nDISCORD_TOKEN=discord-secret\n"
-                           "BOT_BALLCHASING_API_TOKEN=ballchasing-secret\nBOT_TICKET_AI_API_KEY=ai-secret\n")
-        self.write(".env.production", "BOT_ENV=production\nSHEETS=OFFICIAL\n")
+    def test_private_selector_and_process_must_agree(self):
+        self.profile(BOT_ENV="production")
+        with self.assertRaisesRegex(ValueError, "BOT_ENV"):
+            Settings.from_deploy()
+        os.environ["BOT_ENV"] = "../production"
+        with self.assertRaisesRegex(ValueError, "BOT_ENV"):
+            Settings.from_deploy()
+
+    def test_no_inheritance_of_hardcoded_production_identifiers_or_sheet_names(self):
+        self.profile()
+        for key in ("BOT_STAFF_CAPTAIN_ROLE_ID", "BOT_GOLD_DIVISION_CATEGORY_ID",
+                    "BOT_MATCH_CHANNEL_RULES_URL", "BOT_GOOGLE_SHEETS_SPREADSHEET_ID",
+                    "BOT_GOOGLE_SHEETS_SANCTIONS_SHEET_NAME", *SHEET_KEYS):
+            for value in (None, ""):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    self.base(**{key: value})
+                    Settings.from_deploy()
+
+    def test_sheet_lists_require_concrete_names_without_requiring_specific_suffixes(self):
+        for key in SHEET_KEYS:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.profile(**{key: " , "})
+                Settings.from_deploy()
+        self.profile(BOT_GOOGLE_SHEETS_TEAM_SHEET_NAME="Equipos alternativos")
+        self.assertEqual(Settings.from_deploy().google_sheets_team_sheet_name, "Equipos alternativos")
+
+    def test_profiles_share_one_google_credential_and_book_with_distinct_operational_tabs(self):
+        self.profile()
+        self.profile("production")
+        development = Settings.from_deploy()
         os.environ["BOT_ENV"] = "production"
-        load_environment(self.root)
-        self.assertEqual(os.environ["DISCORD_TOKEN"], "discord-secret")
-        self.assertEqual(os.environ["BOT_BALLCHASING_API_TOKEN"], "ballchasing-secret")
-        self.assertEqual(os.environ["BOT_TICKET_AI_API_KEY"], "ai-secret")
-        self.assertEqual(os.environ["SHEETS"], "OFFICIAL")
+        production = Settings.from_deploy()
+        self.assertEqual(development.google_service_account_file, self.deploy / "credentials/service-account.json")
+        self.assertEqual(production.google_service_account_file, development.google_service_account_file)
+        self.assertEqual(production.google_sheets_spreadsheet_id, development.google_sheets_spreadsheet_id)
+        self.assertEqual(production.google_sheets_sanctions_sheet_name, "Sanciones")
+        self.assertEqual(development.google_sheets_sanctions_sheet_name, "Sanciones")
 
-    def test_versioned_profiles_list_credentials_with_empty_placeholders(self) -> None:
-        from dotenv import dotenv_values
+        def operational_tabs(config: Settings):
+            return {name.strip().casefold()
+                    for value in (config.google_sheets_team_sheet_name, config.google_sheets_match_replays_sheet_name,
+                                  config.google_sheets_match_standings_sheet_name)
+                    for name in value.split(",")}
 
-        project_root = Path(__file__).resolve().parents[1]
-        private_keys = {"DISCORD_TOKEN", "BOT_BALLCHASING_API_TOKEN", "BOT_TICKET_AI_API_KEY"}
-        for name in (".env.production", ".env.development"):
-            with self.subTest(file=name):
-                values = dotenv_values(project_root / name)
-                self.assertTrue(private_keys <= values.keys())
-                for key in private_keys:
-                    self.assertTrue(values[key] == "", msg=f"{name}: {key} debe ser un placeholder vacío")
+        self.assertTrue(operational_tabs(production).isdisjoint(operational_tabs(development)))
 
-    def test_local_credentials_override_matching_keys_in_both_profiles(self) -> None:
-        self.write(".env", "DISCORD_TOKEN=local-discord\nBOT_BALLCHASING_API_TOKEN=local-ballchasing\n"
-                           "BOT_TICKET_AI_API_KEY=local-ai\n")
-        self.write(".env.production", "DISCORD_TOKEN=\nBOT_BALLCHASING_API_TOKEN=\nBOT_TICKET_AI_API_KEY=\n")
-        self.write(".env.development", "DISCORD_TOKEN=template-discord\n"
-                                       "BOT_BALLCHASING_API_TOKEN=template-ballchasing\nBOT_TICKET_AI_API_KEY=template-ai\n")
-        for environment in ("production", "development"):
-            with self.subTest(environment=environment), patch.dict(os.environ, {"BOT_ENV": environment}, clear=True):
-                load_environment(self.root)
-                self.assertEqual(os.environ["DISCORD_TOKEN"], "local-discord")
-                self.assertEqual(os.environ["BOT_BALLCHASING_API_TOKEN"], "local-ballchasing")
-                self.assertEqual(os.environ["BOT_TICKET_AI_API_KEY"], "local-ai")
+    def test_private_values_are_literal_and_duplicates_are_rejected(self):
+        for content in ("DISCORD_TOKEN=other\n", "OTHER=${DISCORD_TOKEN}\n", "malformed value\n"):
+            target = self.profile()
+            with target.open("a", encoding="utf-8") as stream:
+                stream.write(content)
+            with self.subTest(content=content), self.assertRaises(ValueError) as err:
+                Settings.from_deploy()
+            self.assertNotIn("development-token", str(err.exception))
 
-    def test_explicit_empty_local_value_also_overrides_profile(self) -> None:
-        self.write(".env", "BOT_ENV=production\nBOT_TICKET_AI_API_KEY=\n")
-        self.write(".env.production", "BOT_TICKET_AI_API_KEY=template-key\n")
-        load_environment(self.root)
-        self.assertEqual(os.environ["BOT_TICKET_AI_API_KEY"], "")
+    def test_development_local_ballchasing_token_requires_private_uploads(self):
+        self.profile(BOT_BALLCHASING_API_TOKEN="test", BOT_BALLCHASING_UPLOAD_VISIBILITY="public")
+        with self.assertRaisesRegex(ValueError, "BOT_BALLCHASING_UPLOAD_VISIBILITY"):
+            Settings.from_deploy()
+        self.profile(BOT_BALLCHASING_API_TOKEN="test")
+        self.assertEqual(Settings.from_deploy().ballchasing_upload_visibility, "private")
 
-    def test_systemd_uses_python_loader_with_local_overrides_and_production_profile(self) -> None:
-        project_root = Path(__file__).resolve().parents[1]
-        service = (project_root / "aa_deploy" / "bigness-league.service").read_text(encoding="utf-8")
-        self.assertFalse(any(line.startswith("EnvironmentFile=") for line in service.splitlines()))
-        self.assertIn("Environment=BOT_ENV=production", service.splitlines())
-        self.write(".env", "BOT_ENV=development\nCHANNEL=3\nDISCORD_TOKEN=private-token\n")
-        self.write(".env.production", "BOT_ENV=production\nSHEETS=OFFICIAL\nCHANNEL=2\n")
-        os.environ["BOT_ENV"] = "production"
-        load_environment(self.root)
-        self.assertEqual(os.environ["BOT_ENV"], "production")
-        self.assertEqual(os.environ["SHEETS"], "OFFICIAL")
-        self.assertEqual(os.environ["CHANNEL"], "3")
-        self.assertEqual(os.environ["DISCORD_TOKEN"], "private-token")
-
-    def test_local_channel_and_timeout_override_either_profile(self) -> None:
-        self.write(".env", "BOT_TEAM_ROLE_REMOVAL_ANNOUNCEMENT_CHANNEL_ID=42\n"
-                           "BOT_BALLCHASING_REQUEST_TIMEOUT_SECONDS=15\n")
-        self.write(".env.production", "BOT_TEAM_ROLE_REMOVAL_ANNOUNCEMENT_CHANNEL_ID=2\n"
-                                      "BOT_BALLCHASING_REQUEST_TIMEOUT_SECONDS=8\n")
-        self.write(".env.development", "BOT_TEAM_ROLE_REMOVAL_ANNOUNCEMENT_CHANNEL_ID=1\n"
-                                       "BOT_BALLCHASING_REQUEST_TIMEOUT_SECONDS=5\n")
-        for environment in ("production", "development"):
-            with self.subTest(environment=environment), patch.dict(os.environ, {"BOT_ENV": environment}, clear=True):
-                load_environment(self.root)
-                self.assertEqual(os.environ["BOT_TEAM_ROLE_REMOVAL_ANNOUNCEMENT_CHANNEL_ID"], "42")
-                self.assertEqual(os.environ["BOT_BALLCHASING_REQUEST_TIMEOUT_SECONDS"], "15")
-
-    def test_example_file_is_never_loaded(self) -> None:
-        self.write(".env", "DISCORD_TOKEN=private-token\n")
-        self.write(".env.development", "CHANNEL=1\n")
-        self.write(".env.example", "DISCORD_TOKEN=example-token\nCHANNEL=999\n")
-        load_environment(self.root)
-        self.assertEqual(os.environ["DISCORD_TOKEN"], "private-token")
-        self.assertEqual(os.environ["CHANNEL"], "1")
-
-    def test_local_values_can_reference_selected_profile_defaults(self) -> None:
-        self.write(".env.production", "CHANNEL=2\n")
-        self.write(".env", "BOT_ENV=production\nCUSTOM_CHANNEL=${CHANNEL}\n")
-        load_environment(self.root)
-        self.assertEqual(os.environ["CUSTOM_CHANNEL"], "2")
+    def test_examples_are_synchronized_and_have_no_credentials(self):
+        reference = dotenv_values(TEMPLATES / "example.env", interpolate=False)
+        self.assertNotIn("BLBOT_HEALTH_FILE", reference)
+        for name in ("development.env.example", "production.env.example", "example.env"):
+            with self.subTest(name=name):
+                values = dotenv_values(TEMPLATES / name, interpolate=False)
+                self.assertEqual(set(values), set(reference))
+                for key in ("DISCORD_TOKEN", "BOT_BALLCHASING_API_TOKEN", "BOT_TICKET_AI_API_KEY"):
+                    self.assertTrue(values[key] == "", msg=f"{name} debe dejar {key} vacío.")

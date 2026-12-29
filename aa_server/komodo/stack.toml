@@ -1,0 +1,41 @@
+[[stack]]
+name = "bigness-league-bot"
+deploy = false
+description = "BLbot · Producción automática desde master"
+tags = ["docker", "bigness-league", "discord", "production"]
+
+[stack.config]
+server = "pkserver"
+project_name = "bigness-league-bot"
+files_on_host = true
+run_directory = "/etc/blbot/stacks/production"
+file_paths = ["compose.release.yaml", "compose.production.yaml"]
+env_file_path = "revision.env"
+auto_pull = false
+run_build = true
+auto_update = false
+poll_for_updates = false
+webhook_enabled = false
+force_recreate = false
+destroy_before_deploy = false
+
+[[stack]]
+name = "bigness-league-bot-dev"
+deploy = false
+description = "BLbot · Pruebas manuales desde develop"
+tags = ["docker", "bigness-league", "discord", "development"]
+
+[stack.config]
+server = "pkserver"
+project_name = "bigness-league-bot-dev"
+files_on_host = true
+run_directory = "/etc/blbot/stacks/development"
+file_paths = ["compose.release.yaml", "compose.development.yaml"]
+env_file_path = "revision.env"
+auto_pull = false
+run_build = true
+auto_update = false
+poll_for_updates = false
+webhook_enabled = false
+force_recreate = false
+destroy_before_deploy = false

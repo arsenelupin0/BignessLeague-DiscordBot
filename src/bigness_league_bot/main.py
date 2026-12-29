@@ -24,7 +24,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 def main() -> None:
-    settings = Settings.from_env()
+    settings = Settings.from_deploy()
     configure_logging(settings)
     try:
         with create_single_instance_guard(settings):

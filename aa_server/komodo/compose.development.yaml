@@ -1,0 +1,21 @@
+services:
+  bot:
+    image: bigness-league-discord-bot:development-${BLBOT_REVISION:-unconfigured}
+    build:
+      args:
+        BOT_ENV: development
+    restart: "no"
+    environment:
+      BOT_ENV: development
+    volumes:
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_server/deploy/development.env"
+        target: /app/aa_server/deploy/development.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "/home/bl-user/Bigness League/Discord Bot/aa_var/development"
+        target: /app/aa_var
+        bind:
+          create_host_path: false

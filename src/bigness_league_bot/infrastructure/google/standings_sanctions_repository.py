@@ -63,7 +63,7 @@ class GoogleSheetsStandingsSanctionsRepository:
         records = add_sanction(ledger.records, sanction)
         rows = self.standings.standings_gateway.refresh_standings_from_grid(
             service, worksheet_name=worksheet, team_names=names, sanctions=records,
-            extra_updates=ledger_updates(ledger, records),
+            extra_updates=ledger_updates(ledger, records, sheet_name=self.store.config.sanctions_sheet_name),
         )
         return SanctionChangeResult(sanction, rows)
 
@@ -84,7 +84,7 @@ class GoogleSheetsStandingsSanctionsRepository:
                                  by=actor, reason=reason)
         rows = self.standings.standings_gateway.refresh_standings_from_grid(
             service, worksheet_name=worksheet, team_names=names, sanctions=records,
-            extra_updates=ledger_updates(ledger, records),
+            extra_updates=ledger_updates(ledger, records, sheet_name=self.store.config.sanctions_sheet_name),
         )
         return SanctionChangeResult(next(record for record in records if record.identifier == identifier), rows)
 

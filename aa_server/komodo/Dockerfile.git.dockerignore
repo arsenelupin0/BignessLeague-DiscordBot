@@ -1,0 +1,16 @@
+**
+!pyproject.toml
+!uv.lock
+!src/
+!src/**
+!aa_resources/
+!aa_resources/**
+aa_resources/google/
+**/.env*
+**/*.env
+**/*.env.example
+!aa_server/deploy/development.env.example
+!aa_server/deploy/production.env.example
+**/service-account.json
+**/__pycache__/
+**/*.py[cod]

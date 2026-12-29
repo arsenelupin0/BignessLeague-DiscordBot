@@ -582,7 +582,7 @@
         "invalid_scope": "Usa `!sync guild` o `!sync global`.",
         "invalid_usage": "Usa `!sync guild`, `!sync global`, `!sync prune guild`, `!sync prune global` o `!sync prune other`.",
         "guild_id_required": "No se puede operar sobre comandos de guild sin `DISCORD_GUILD_ID`.",
-        "scope_locked": "El bot está configurado para `BOT_SYNC_SCOPE={sync_scope}`. Cambia el `.env` y reinicia si quieres usar el otro scope.",
+        "scope_locked": "El bot usa `BOT_SYNC_SCOPE={sync_scope}`. Para cambiar el ámbito, edita el perfil activo en `aa_server/deploy/` y reinicia el bot.",
         "completed": "Sincronización completada: {summary}",
         "pruned": "Limpieza completada: {summary}"
       },

@@ -1,0 +1,7 @@
+aa_server/**/*.py text eol=lf
+aa_server/**/*.sh text eol=lf
+aa_server/deploy/*.env.example text eol=lf
+aa_server/deploy/example.env text eol=lf
+.gitlab-ci.yml text eol=lf
+.gitlab/* text eol=lf
+src/bigness_league_bot/infrastructure/replays/vendor/LICENSE.txt text eol=lf
